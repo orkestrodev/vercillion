@@ -1,0 +1,16 @@
+recognizers:
+  - name: "US SSN Recognizer"
+    supported_language: "en"
+    supported_entity: "US_SSN"
+    patterns:
+      - name: "us_ssn_dashed"
+        regex: "\\b(?!000|666|9\\d{2})\\d{3}-(?!00)\\d{2}-(?!0000)\\d{4}\\b"
+        score: 0.9
+      - name: "us_ssn_nodash"
+        regex: "\\b(?!000|666|9\\d{2})\\d{3}(?!00)\\d{2}(?!0000)\\d{4}\\b"
+        score: 0.6
+    context:
+      - "ssn"
+      - "social security"
+      - "taxpayer"
+      - "tin"

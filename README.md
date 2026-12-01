@@ -1,11 +1,19 @@
-# Vercillion
+# Sovereign AI Gateway & FinOps Control Plane
 
-Sovereign AI Gateway & FinOps Control Plane: a self-hosted gateway that redacts personal data from prompts, enforces per-department AI budgets, and records every request in a tamper-evident audit ledger.
+Self-hosted, single-host AI governance gateway enforcing pre-egress PII redaction, deterministic department budget controls, and an append-only hash-chained PostgreSQL audit ledger.
 
-## Status
+## Phase 1 Architecture
+- **Ingress (`caddy`)**: TLS termination, per-key rate limiting, and JWKS JWT validation.
+- **Edge Privacy (`presidio-analyzer`, `presidio-anonymizer`)**: Regional recognizers for GCC (Emirates ID, Saudi National ID), EU (IBAN, National ID), and US (SSN).
+- **AI Proxy (`litellm`)**: Fail-closed pre-call hooks (`redaction_hook.py`, `budget_hook.py`) and immutable audit logging (`ledger_callback.py`).
+- **Ledger (`postgres`)**: PostgreSQL 16 with `pgvector`, `pgcrypto`, `UPDATE`/`DELETE`/`TRUNCATE` triggers, and advisory-locked SHA-256 hash chaining.
+- **Verifier (`ledger-verifier`)**: Scheduled hash-chain verification and external head-hash anchoring.
 
-Design phase. No implementation yet.
+## Quickstart
+See [docs/OPERATIONS.md](docs/OPERATIONS.md) for credential rotation, deployment, and incident response.
 
-## Documentation
-
-- [Design: Sovereign AI Gateway & FinOps Control Plane](docs/designs/sovereign-ai-gateway.md) (on branch `docs/sovereign-ai-gateway-design` until merged)
+```bash
+cp .env.example .env
+# Edit .env with strong credentials and provider keys
+docker compose up -d --build
+```

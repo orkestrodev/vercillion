@@ -1,0 +1,26 @@
+recognizers:
+  - name: "EU IBAN Recognizer"
+    supported_language: "en"
+    supported_entity: "EU_IBAN"
+    patterns:
+      - name: "eu_iban_standard"
+        regex: "\\b[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}\\b"
+        score: 0.85
+    context:
+      - "iban"
+      - "bank account"
+      - "sepa"
+      - "bic"
+
+  - name: "EU National ID Recognizer"
+    supported_language: "en"
+    supported_entity: "EU_NATIONAL_ID"
+    patterns:
+      - name: "eu_vat_tin"
+        regex: "\\b(DE|FR|IT|ES|NL)[0-9A-Z]{8,12}\\b"
+        score: 0.7
+    context:
+      - "tax id"
+      - "tin"
+      - "vat"
+      - "national id"
