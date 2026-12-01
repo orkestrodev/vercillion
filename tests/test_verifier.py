@@ -62,3 +62,14 @@ def test_run_verification_detects_anchor_mismatch(tmp_path):
 
     exit_code = run_verification(db_conn_factory=lambda: conn, anchor_path=anchor_file)
     assert exit_code == 1
+
+
+def test_upload_s3_anchor_calls_put_object():
+    from verifier.verify_ledger import upload_s3_anchor
+
+    mock_s3 = MagicMock()
+    upload_s3_anchor("sovereign-anchors", 42, "a" * 64, s3_client=mock_s3)
+    assert mock_s3.put_object.called
+    kwargs = mock_s3.put_object.call_args.kwargs
+    assert kwargs["Bucket"] == "sovereign-anchors"
+    assert kwargs["Key"] == "anchors/seq_42.json"

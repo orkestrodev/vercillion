@@ -114,6 +114,17 @@ def write_anchor(anchor_path: Path, seq_id: int, row_hash: str) -> None:
         f.write(json.dumps(record) + "\n")
 
 
+def upload_s3_anchor(bucket: str, seq_id: int, row_hash: str, s3_client: Any = None) -> None:
+    """Upload head anchor to S3 Object Lock bucket. Fails closed on any error."""
+    if s3_client is None:
+        import boto3
+
+        s3_client = boto3.client("s3")
+    key = f"anchors/seq_{seq_id}.json"
+    body = json.dumps({"seq_id": seq_id, "row_hash": row_hash, "anchored_at": time.time()}).encode("utf-8")
+    s3_client.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/json")
+
+
 def send_alert(message: str, slack_webhook_url: str = "") -> None:
     """Send a Slack alert on ledger verification or anchor failure."""
     url = slack_webhook_url or os.getenv("SLACK_WEBHOOK_URL", "")
@@ -185,6 +196,13 @@ def run_verification(
 
     if head_hash is not None:
         write_anchor(anchor_file, last_seq_id, head_hash)
+        s3_bucket = os.getenv("ANCHOR_S3_BUCKET", "")
+        if s3_bucket:
+            try:
+                upload_s3_anchor(s3_bucket, last_seq_id, head_hash)
+            except Exception as exc:  # noqa: BLE001
+                send_alert(f"External S3 anchor upload failed: {exc}")
+                return 1
 
     return 0
 

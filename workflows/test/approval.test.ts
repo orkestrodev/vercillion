@@ -5,7 +5,7 @@ import { ErpWriteWorkflowEngine } from "../src/workflows/erp-write.ts";
 describe("ErpWriteWorkflowEngine", () => {
   it("suspends for approval and executes only on approve signal", async () => {
     const engine = new ErpWriteWorkflowEngine();
-    const run = engine.start("wf-1", {
+    const run = await engine.start("wf-1", {
       system: "netsuite",
       action: "create_journal_entry",
       payload: { amount: 1500, currency: "USD" },
@@ -21,7 +21,7 @@ describe("ErpWriteWorkflowEngine", () => {
 
   it("terminates as REJECTED on reject signal without executing", async () => {
     const engine = new ErpWriteWorkflowEngine();
-    engine.start("wf-2", {
+    await engine.start("wf-2", {
       system: "salesforce",
       action: "update_opportunity",
       payload: { stage: "Closed Won" },

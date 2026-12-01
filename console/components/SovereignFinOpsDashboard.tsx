@@ -6,6 +6,8 @@ import type { CostCenterSummary } from "@/lib/summary";
 export function SovereignFinOpsDashboard() {
   const [rows, setRows] = useState<CostCenterSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [workflowId, setWorkflowId] = useState("wf-erp-001");
+  const [approvalStatus, setApprovalStatus] = useState<string | null>(null);
 
   useEffect(() => {
     fetch("/api/summary")
@@ -25,6 +27,21 @@ export function SovereignFinOpsDashboard() {
       .catch((err) => setError(String(err)));
   }, []);
 
+  async function handleDecision(decision: "approve" | "reject") {
+    setApprovalStatus(null);
+    try {
+      const res = await fetch("/api/approvals", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workflowId, decision }),
+      });
+      const data = await res.json();
+      setApprovalStatus(res.ok ? `Workflow ${workflowId}: ${decision}d` : `Error: ${data.error}`);
+    } catch (err) {
+      setApprovalStatus(`Error: ${String(err)}`);
+    }
+  }
+
   return (
     <main style={{ fontFamily: "system-ui, sans-serif", padding: "2rem", maxWidth: "1100px", margin: "0 auto" }}>
       <header style={{ marginBottom: "2rem" }}>
@@ -40,7 +57,7 @@ export function SovereignFinOpsDashboard() {
         </div>
       )}
 
-      <section>
+      <section style={{ marginBottom: "2rem" }}>
         <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
           <thead>
             <tr style={{ borderBottom: "2px solid #e5e7eb" }}>
@@ -67,6 +84,35 @@ export function SovereignFinOpsDashboard() {
             ))}
           </tbody>
         </table>
+      </section>
+
+      <section style={{ padding: "1.25rem", border: "1px solid #e5e7eb", borderRadius: "8px" }}>
+        <h2 style={{ fontSize: "1.25rem", fontWeight: 600, marginBottom: "0.75rem" }}>
+          Human-in-the-Loop ERP/CRM Approvals
+        </h2>
+        <div style={{ display: "flex", gap: "0.75rem", alignItems: "center" }}>
+          <input
+            aria-label="Workflow ID"
+            value={workflowId}
+            onChange={(e) => setWorkflowId(e.target.value)}
+            style={{ padding: "0.5rem", border: "1px solid #d1d5db", borderRadius: "4px" }}
+          />
+          <button
+            type="button"
+            onClick={() => handleDecision("approve")}
+            style={{ padding: "0.5rem 1rem", background: "#16a34a", color: "#fff", border: "none", borderRadius: "4px", cursor: "pointer" }}
+          >
+            Approve
+          </button>
+          <button
+            type="button"
+            onClick={() => handleDecision("reject")}
+            style={{ padding: "0.5rem 1rem", background: "#dc2626", color: "#fff", border: "none", borderRadius: "4px", cursor: "pointer" }}
+          >
+            Reject
+          </button>
+        </div>
+        {approvalStatus && <p style={{ marginTop: "0.75rem", color: "#374151" }}>{approvalStatus}</p>}
       </section>
     </main>
   );
