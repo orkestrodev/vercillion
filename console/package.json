@@ -9,7 +9,8 @@
     "test": "node --experimental-strip-types --test __tests__/*.test.ts"
   },
   "dependencies": {
-    "next": "15.1.6",
+    "jose": "5.9.6",
+    "next": "^15.5.29",
     "pg": "8.13.1",
     "react": "19.0.0",
     "react-dom": "19.0.0"

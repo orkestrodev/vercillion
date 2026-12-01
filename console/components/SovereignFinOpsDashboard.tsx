@@ -7,6 +7,8 @@ export function SovereignFinOpsDashboard() {
   const [rows, setRows] = useState<CostCenterSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [workflowId, setWorkflowId] = useState("wf-erp-001");
+  const [bearerToken, setBearerToken] = useState("");
+  const [voiceTranscript, setVoiceTranscript] = useState("");
   const [approvalStatus, setApprovalStatus] = useState<string | null>(null);
 
   useEffect(() => {
@@ -30,15 +32,35 @@ export function SovereignFinOpsDashboard() {
   async function handleDecision(decision: "approve" | "reject") {
     setApprovalStatus(null);
     try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (bearerToken.trim()) {
+        headers.Authorization = `Bearer ${bearerToken.trim()}`;
+      }
       const res = await fetch("/api/approvals", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({ workflowId, decision }),
       });
       const data = await res.json();
       setApprovalStatus(res.ok ? `Workflow ${workflowId}: ${decision}d` : `Error: ${data.error}`);
     } catch (err) {
       setApprovalStatus(`Error: ${String(err)}`);
+    }
+  }
+
+  async function handleVoiceParse() {
+    if (!voiceTranscript.trim()) return;
+    setApprovalStatus(null);
+    try {
+      const res = await fetch("/api/voice", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ transcript: voiceTranscript }),
+      });
+      const data = await res.json();
+      setApprovalStatus(res.ok ? `Voice intent parsed: ${JSON.stringify(data.data)}` : `Voice error: ${data.error}`);
+    } catch (err) {
+      setApprovalStatus(`Voice error: ${String(err)}`);
     }
   }
 
@@ -90,12 +112,21 @@ export function SovereignFinOpsDashboard() {
         <h2 style={{ fontSize: "1.25rem", fontWeight: 600, marginBottom: "0.75rem" }}>
           Human-in-the-Loop ERP/CRM Approvals
         </h2>
-        <div style={{ display: "flex", gap: "0.75rem", alignItems: "center" }}>
+        <div style={{ display: "flex", gap: "0.75rem", alignItems: "center", flexWrap: "wrap", marginBottom: "0.75rem" }}>
           <input
             aria-label="Workflow ID"
+            placeholder="Workflow ID"
             value={workflowId}
             onChange={(e) => setWorkflowId(e.target.value)}
             style={{ padding: "0.5rem", border: "1px solid #d1d5db", borderRadius: "4px" }}
+          />
+          <input
+            aria-label="Approver JWT"
+            type="password"
+            placeholder="Approver Bearer JWT"
+            value={bearerToken}
+            onChange={(e) => setBearerToken(e.target.value)}
+            style={{ padding: "0.5rem", border: "1px solid #d1d5db", borderRadius: "4px", minWidth: "220px" }}
           />
           <button
             type="button"
@@ -110,6 +141,22 @@ export function SovereignFinOpsDashboard() {
             style={{ padding: "0.5rem 1rem", background: "#dc2626", color: "#fff", border: "none", borderRadius: "4px", cursor: "pointer" }}
           >
             Reject
+          </button>
+        </div>
+        <div style={{ display: "flex", gap: "0.75rem", alignItems: "center" }}>
+          <input
+            aria-label="Voice Command Transcript"
+            placeholder="Voice command (e.g. Approve workflow wf-erp-001)"
+            value={voiceTranscript}
+            onChange={(e) => setVoiceTranscript(e.target.value)}
+            style={{ padding: "0.5rem", border: "1px solid #d1d5db", borderRadius: "4px", flex: 1 }}
+          />
+          <button
+            type="button"
+            onClick={handleVoiceParse}
+            style={{ padding: "0.5rem 1rem", background: "#2563eb", color: "#fff", border: "none", borderRadius: "4px", cursor: "pointer" }}
+          >
+            Parse Voice Command
           </button>
         </div>
         {approvalStatus && <p style={{ marginTop: "0.75rem", color: "#374151" }}>{approvalStatus}</p>}

@@ -6,12 +6,17 @@ import os
 from collections.abc import Callable
 from typing import Any
 
+try:
+    from litellm.integrations.custom_logger import CustomLogger as _BaseLogger
+except ImportError:  # pragma: no cover
+    _BaseLogger = object
+
 
 class LedgerWriteError(RuntimeError):
     """Raised when inserting into ai_gateway_audit_log fails."""
 
 
-class LedgerCallback:
+class LedgerCallback(_BaseLogger):
     """Writes every allowed, blocked, or failed request to ai_gateway_audit_log."""
 
     def __init__(self, db_conn_factory: Callable[[], Any] | None = None) -> None:
@@ -22,9 +27,9 @@ class LedgerCallback:
             return self.db_conn_factory()
         import psycopg
 
-        dsn = os.getenv("DATABASE_URL")
+        dsn = os.getenv("GATEWAY_LEDGER_DATABASE_URL") or os.getenv("DATABASE_URL")
         if not dsn:
-            raise RuntimeError("DATABASE_URL is not configured")
+            raise RuntimeError("GATEWAY_LEDGER_DATABASE_URL / DATABASE_URL is not configured")
         return psycopg.connect(dsn)
 
     def record_audit_event(self, event: dict[str, Any]) -> None:

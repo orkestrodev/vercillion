@@ -3,7 +3,7 @@
 	order rate_limit before basicauth
 }
 
-:80, :443 {
+{$CADDY_DOMAIN::80, :443} {
 	# TLS is automatic in Caddy when a domain is configured.
 	# For local/internal testing, Caddy serves self-signed TLS or HTTP.
 

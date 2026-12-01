@@ -1,6 +1,18 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { createRemoteJWKSet, jwtVerify } from "jose";
 
 const ALLOWED_APPROVER_ROLES = new Set(["finops_approver", "cfo", "admin"]);
+
+const jwksCache = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
+
+function getJwks(url: string) {
+  let jwks = jwksCache.get(url);
+  if (!jwks) {
+    jwks = createRemoteJWKSet(new URL(url));
+    jwksCache.set(url, jwks);
+  }
+  return jwks;
+}
 
 export function extractRoleFromJwt(authHeader: string | null, secret?: string): string | null {
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
@@ -41,4 +53,30 @@ export function extractRoleFromJwt(authHeader: string | null, secret?: string): 
 export function isAuthorizedApprover(authHeader: string | null, secret?: string): boolean {
   const role = extractRoleFromJwt(authHeader, secret);
   return role !== null && ALLOWED_APPROVER_ROLES.has(role);
+}
+
+export async function verifyApproverJwt(
+  authHeader: string | null,
+  options?: { jwksUrl?: string; issuer?: string; audience?: string; secret?: string }
+): Promise<boolean> {
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return false;
+  }
+  const token = authHeader.slice("Bearer ".length).trim();
+  const jwksUrl = options?.jwksUrl ?? process.env.JWT_JWKS_URL;
+
+  if (jwksUrl) {
+    try {
+      const { payload } = await jwtVerify(token, getJwks(jwksUrl), {
+        issuer: options?.issuer ?? process.env.JWT_ISSUER ?? undefined,
+        audience: options?.audience ?? process.env.JWT_AUDIENCE ?? undefined,
+      });
+      const role = typeof payload.role === "string" ? payload.role : null;
+      return role !== null && ALLOWED_APPROVER_ROLES.has(role);
+    } catch {
+      // Fall through to HS256 only if explicit secret is configured
+    }
+  }
+
+  return isAuthorizedApprover(authHeader, options?.secret);
 }

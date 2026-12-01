@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server.js";
-import { isAuthorizedApprover } from "../../../lib/auth.ts";
+import { verifyApproverJwt } from "../../../lib/auth.ts";
 
 interface ApprovalPayload {
   workflowId: string;
@@ -11,7 +11,7 @@ const WORKFLOW_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
   const authHeader = req.headers.get("authorization");
-  if (!isAuthorizedApprover(authHeader)) {
+  if (!(await verifyApproverJwt(authHeader))) {
     return NextResponse.json(
       { error: "Forbidden: valid approver JWT role required" },
       { status: 403 }

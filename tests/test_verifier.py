@@ -68,8 +68,10 @@ def test_upload_s3_anchor_calls_put_object():
     from verifier.verify_ledger import upload_s3_anchor
 
     mock_s3 = MagicMock()
-    upload_s3_anchor("sovereign-anchors", 42, "a" * 64, s3_client=mock_s3)
+    upload_s3_anchor("sovereign-anchors", 42, "a" * 64, s3_client=mock_s3, lock_mode="GOVERNANCE", retention_days=365)
     assert mock_s3.put_object.called
     kwargs = mock_s3.put_object.call_args.kwargs
     assert kwargs["Bucket"] == "sovereign-anchors"
     assert kwargs["Key"] == "anchors/seq_42.json"
+    assert kwargs["ObjectLockMode"] == "GOVERNANCE"
+    assert "ObjectLockRetainUntilDate" in kwargs

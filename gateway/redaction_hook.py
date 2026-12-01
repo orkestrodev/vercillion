@@ -5,12 +5,17 @@ from typing import Any
 
 import httpx
 
+try:
+    from litellm.integrations.custom_logger import CustomLogger as _BaseLogger
+except ImportError:  # pragma: no cover - litellm optional in local unit tests
+    _BaseLogger = object
+
 
 class PresidioUnavailableError(RuntimeError):
     """Raised when Presidio Analyzer or Anonymizer cannot be reached (fail-closed)."""
 
 
-class RedactionHook:
+class RedactionHook(_BaseLogger):
     """Intercepts prompts before egress and redacts PII via Presidio."""
 
     def __init__(

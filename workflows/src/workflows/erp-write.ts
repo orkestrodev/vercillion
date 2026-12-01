@@ -34,6 +34,55 @@ export class InMemoryWorkflowStore implements WorkflowStore {
   }
 }
 
+export class PostgresWorkflowStore implements WorkflowStore {
+  private poolPromise: Promise<import("pg").Pool>;
+
+  constructor(connectionString: string) {
+    this.poolPromise = import("pg").then(({ Pool }) => new Pool({ connectionString }));
+  }
+
+  async save(run: ErpWorkflowRun): Promise<void> {
+    const pool = await this.poolPromise;
+    await pool.query(
+      `
+        INSERT INTO workflow_runs (workflow_id, state, request_json, result_json, rejection_reason, updated_at)
+        VALUES ($1, $2, $3::jsonb, $4::jsonb, $5, NOW())
+        ON CONFLICT (workflow_id) DO UPDATE SET
+          state = EXCLUDED.state,
+          result_json = EXCLUDED.result_json,
+          rejection_reason = EXCLUDED.rejection_reason,
+          updated_at = NOW();
+      `,
+      [
+        run.workflowId,
+        run.state,
+        JSON.stringify(run.request),
+        run.result ? JSON.stringify(run.result) : null,
+        run.rejectionReason ?? null,
+      ]
+    );
+  }
+
+  async get(workflowId: string): Promise<ErpWorkflowRun | undefined> {
+    const pool = await this.poolPromise;
+    const res = await pool.query(
+      `SELECT workflow_id, state, request_json, result_json, rejection_reason FROM workflow_runs WHERE workflow_id = $1`,
+      [workflowId]
+    );
+    if (res.rows.length === 0) {
+      return undefined;
+    }
+    const row = res.rows[0] as Record<string, unknown>;
+    return {
+      workflowId: String(row.workflow_id),
+      state: row.state as WorkflowState,
+      request: row.request_json as ErpWriteRequest,
+      result: (row.result_json as ErpWriteResult | null) ?? undefined,
+      rejectionReason: (row.rejection_reason as string | null) ?? undefined,
+    };
+  }
+}
+
 export class WorkflowNotFoundError extends Error {}
 export class WorkflowConflictError extends Error {}
 
@@ -101,7 +150,15 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   return JSON.parse(Buffer.concat(chunks).toString("utf-8")) as Record<string, unknown>;
 }
 
-export function createWorkflowServer(engine = new ErpWriteWorkflowEngine()) {
+export function createWorkflowServer(engine?: ErpWriteWorkflowEngine) {
+  const resolvedEngine =
+    engine ??
+    new ErpWriteWorkflowEngine(
+      process.env.DATABASE_URL
+        ? new PostgresWorkflowStore(process.env.DATABASE_URL)
+        : new InMemoryWorkflowStore()
+    );
+
   return createServer(async (req, res) => {
     const url = req.url ?? "/";
     const method = req.method ?? "GET";
@@ -118,7 +175,7 @@ export function createWorkflowServer(engine = new ErpWriteWorkflowEngine()) {
         if (!workflowId || !request?.system || !request?.action) {
           return sendJson(res, 400, { error: "workflowId and request.system/action are required" });
         }
-        const run = await engine.start(workflowId, request);
+        const run = await resolvedEngine.start(workflowId, request);
         return sendJson(res, 201, run);
       } catch (err) {
         return sendJson(res, 400, { error: String(err) });
@@ -139,7 +196,7 @@ export function createWorkflowServer(engine = new ErpWriteWorkflowEngine()) {
         return sendJson(res, 400, { error: "decision must be 'approve' or 'reject'" });
       }
       try {
-        const run = await engine.signal(workflowId, decision, String(body.reason ?? ""));
+        const run = await resolvedEngine.signal(workflowId, decision, String(body.reason ?? ""));
         return sendJson(res, 200, run);
       } catch (err) {
         if (err instanceof WorkflowNotFoundError) {

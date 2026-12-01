@@ -8,6 +8,11 @@ from typing import Any
 
 import httpx
 
+try:
+    from litellm.integrations.custom_logger import CustomLogger as _BaseLogger
+except ImportError:  # pragma: no cover
+    _BaseLogger = object
+
 
 class BudgetExceededError(PermissionError):
     """Raised when a cost center exceeds its monthly budget (BLOCKED_BUDGET)."""
@@ -17,7 +22,7 @@ class BudgetExceededError(PermissionError):
         self.status = status
 
 
-class BudgetHook:
+class BudgetHook(_BaseLogger):
     """Enforces monthly USD budgets per department cost center from PostgreSQL."""
 
     def __init__(
@@ -34,9 +39,9 @@ class BudgetHook:
             return self.db_conn_factory()
         import psycopg
 
-        dsn = os.getenv("DATABASE_URL")
+        dsn = os.getenv("GATEWAY_LEDGER_DATABASE_URL") or os.getenv("DATABASE_URL")
         if not dsn:
-            raise RuntimeError("DATABASE_URL is not configured")
+            raise RuntimeError("GATEWAY_LEDGER_DATABASE_URL / DATABASE_URL is not configured")
         return psycopg.connect(dsn)
 
     def _fetch_budget_and_spend(self, department_code: str) -> tuple[float, float, float]:

@@ -114,15 +114,35 @@ def write_anchor(anchor_path: Path, seq_id: int, row_hash: str) -> None:
         f.write(json.dumps(record) + "\n")
 
 
-def upload_s3_anchor(bucket: str, seq_id: int, row_hash: str, s3_client: Any = None) -> None:
+def upload_s3_anchor(
+    bucket: str,
+    seq_id: int,
+    row_hash: str,
+    s3_client: Any = None,
+    lock_mode: str | None = None,
+    retention_days: int | None = None,
+) -> None:
     """Upload head anchor to S3 Object Lock bucket. Fails closed on any error."""
+    from datetime import UTC, datetime, timedelta
+
     if s3_client is None:
         import boto3
 
         s3_client = boto3.client("s3")
     key = f"anchors/seq_{seq_id}.json"
     body = json.dumps({"seq_id": seq_id, "row_hash": row_hash, "anchored_at": time.time()}).encode("utf-8")
-    s3_client.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/json")
+    put_kwargs: dict[str, Any] = {
+        "Bucket": bucket,
+        "Key": key,
+        "Body": body,
+        "ContentType": "application/json",
+    }
+    mode = lock_mode if lock_mode is not None else os.getenv("ANCHOR_S3_LOCK_MODE", "GOVERNANCE")
+    days = retention_days if retention_days is not None else int(os.getenv("ANCHOR_S3_RETENTION_DAYS", "365"))
+    if mode in ("GOVERNANCE", "COMPLIANCE") and days > 0:
+        put_kwargs["ObjectLockMode"] = mode
+        put_kwargs["ObjectLockRetainUntilDate"] = datetime.now(UTC) + timedelta(days=days)
+    s3_client.put_object(**put_kwargs)
 
 
 def send_alert(message: str, slack_webhook_url: str = "") -> None:
