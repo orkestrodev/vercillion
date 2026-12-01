@@ -29,6 +29,18 @@ This guide provides a step-by-step runbook for deploying and onboarding the **So
 ```bash
 git clone https://github.com/orkestrodev/vercillion.git
 cd vercillion
+```
+
+### Option A: Interactive Secret Management Wizard UI *(Recommended)*
+Launch the localhost-only setup wizard (`127.0.0.1:3099`), generate strong random database and master secrets with one click, and write `.env` with `0600` permissions:
+
+```bash
+node scripts/setup-wizard.mjs
+# Open http://127.0.0.1:3099 in your browser (or via SSH port-forward: ssh -L 3099:127.0.0.1:3099 user@host)
+```
+
+### Option B: Manual CLI Configuration
+```bash
 cp .env.example .env
 chmod 600 .env
 ```
