@@ -39,3 +39,7 @@ services:
     depends_on:
       stub-llm:
         condition: service_started
+
+  console:
+    ports:
+      - "3000:3000"
