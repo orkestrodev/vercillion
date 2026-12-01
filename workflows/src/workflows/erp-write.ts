@@ -38,7 +38,10 @@ export class PostgresWorkflowStore implements WorkflowStore {
   private poolPromise: Promise<import("pg").Pool>;
 
   constructor(connectionString: string) {
-    this.poolPromise = import("pg").then(({ Pool }) => new Pool({ connectionString }));
+    this.poolPromise = import("pg").then((pg) => {
+      const Pool = pg.Pool ?? (pg as unknown as { default: typeof import("pg") }).default.Pool;
+      return new Pool({ connectionString });
+    });
   }
 
   async save(run: ErpWorkflowRun): Promise<void> {
