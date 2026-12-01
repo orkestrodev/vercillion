@@ -1,8 +1,8 @@
 import { createHmac } from "node:crypto";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { fetchExecutiveSummary } from "../app/api/summary/route.ts";
-import { isAuthorizedApprover } from "../app/api/approvals/route.ts";
+import { fetchExecutiveSummary } from "../lib/summary.ts";
+import { isAuthorizedApprover } from "../lib/auth.ts";
 
 const TEST_SECRET = "test-jwt-secret";
 
