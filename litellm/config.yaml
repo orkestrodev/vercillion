@@ -1,0 +1,26 @@
+model_list:
+  - model_name: sovereign-gpt-4o
+    litellm_params:
+      model: openai/gpt-4o
+      api_key: os.environ/OPENAI_API_KEY
+  - model_name: sovereign-claude-sonnet
+    litellm_params:
+      model: anthropic/claude-3-5-sonnet-20241022
+      api_key: os.environ/ANTHROPIC_API_KEY
+
+router_settings:
+  fallbacks:
+    - sovereign-gpt-4o: ["sovereign-claude-sonnet"]
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL
+  store_model_in_db: true
+
+litellm_settings:
+  callbacks:
+    - gateway.redaction_hook.redaction_hook
+    - gateway.budget_hook.budget_hook
+    - gateway.ledger_callback.ledger_callback
+  drop_params: true
+  request_timeout: 60

@@ -1,0 +1,29 @@
+recognizers:
+  - name: "Emirates ID Recognizer"
+    supported_language: "en"
+    supported_entity: "GCC_EMIRATES_ID"
+    patterns:
+      - name: "emirates_id_standard"
+        regex: "\\b784-[0-9]{4}-[0-9]{7}-[0-9]\\b"
+        score: 0.9
+      - name: "emirates_id_unformatted"
+        regex: "\\b784[0-9]{12}\\b"
+        score: 0.7
+    context:
+      - "emirates id"
+      - "eid"
+      - "uae id"
+      - "resident id"
+
+  - name: "Saudi National ID Recognizer"
+    supported_language: "en"
+    supported_entity: "GCC_SAUDI_NATIONAL_ID"
+    patterns:
+      - name: "saudi_national_id"
+        regex: "\\b[12][0-9]{9}\\b"
+        score: 0.65
+    context:
+      - "saudi id"
+      - "iqama"
+      - "national id"
+      - "ksa"

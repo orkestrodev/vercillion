@@ -1,0 +1,58 @@
+{
+	# Global options
+	order rate_limit before basicauth
+}
+
+{$CADDY_DOMAIN::80, :443} {
+	# TLS is automatic in Caddy when a domain is configured.
+	# For local/internal testing, Caddy serves self-signed TLS or HTTP.
+
+	# Rate limiting per client IP / API key
+	rate_limit {
+		zone api_key_limit {
+			key {http.request.header.Authorization}
+			events 100
+			window 1m
+		}
+	}
+
+	# Route AI API traffic to LiteLLM Proxy (where redaction_hook runs pre-egress)
+	handle /v1/* {
+		# Validate incoming JWTs against configured JWKS
+		jwtauth {
+			sign_key {$JWT_JWKS_URL}
+			issuer_whitelist {$JWT_ISSUER}
+			audience_whitelist {$JWT_AUDIENCE}
+		}
+
+		reverse_proxy litellm:4000 {
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	# Health check endpoint
+	handle /health {
+		respond "OK" 200
+	}
+
+	# Route Executive FinOps Console Approvals API (JWT protected)
+	handle /api/approvals* {
+		jwtauth {
+			sign_key {$JWT_JWKS_URL}
+			issuer_whitelist {$JWT_ISSUER}
+			audience_whitelist {$JWT_AUDIENCE}
+		}
+		reverse_proxy console:3000
+	}
+
+	# Route Executive FinOps Console
+	handle {
+		reverse_proxy console:3000
+	}
+
+	# Note: Kong Gateway Swap
+	# For environments requiring Kong (e.g., LDAP/AD plugins), replace this Caddy
+	# service with Kong declarative config routing /v1/* to litellm:4000 with
+	# rate-limiting and jwt plugins enabled.
+}

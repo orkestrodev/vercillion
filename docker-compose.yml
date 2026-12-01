@@ -1,0 +1,171 @@
+services:
+  caddy:
+    build:
+      context: ./caddy
+      dockerfile: Dockerfile
+    container_name: sovereign_caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - CADDY_DOMAIN=${CADDY_DOMAIN:-:80, :443}
+      - JWT_JWKS_URL=${JWT_JWKS_URL}
+      - JWT_ISSUER=${JWT_ISSUER}
+      - JWT_AUDIENCE=${JWT_AUDIENCE}
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - sovereign_net
+    depends_on:
+      - litellm
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: sovereign_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-sovereign_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_strong_password}
+      POSTGRES_DB: ${POSTGRES_DB:-ai_governance_ledger}
+      GATEWAY_DB_PASSWORD: ${GATEWAY_DB_PASSWORD:-change_me_gateway_pw}
+      CONSOLE_DB_PASSWORD: ${CONSOLE_DB_PASSWORD:-change_me_console_pw}
+      VERIFIER_DB_PASSWORD: ${VERIFIER_DB_PASSWORD:-change_me_verifier_pw}
+      WORKFLOWS_DB_PASSWORD: ${WORKFLOWS_DB_PASSWORD:-change_me_workflows_pw}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - sovereign_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sovereign_admin} -d ${POSTGRES_DB:-ai_governance_ledger}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  presidio-analyzer:
+    image: mcr.microsoft.com/presidio-analyzer:2.2.354
+    container_name: sovereign_presidio_analyzer
+    restart: unless-stopped
+    environment:
+      - PRESIDIO_ANALYZER_RECOGNIZERS_PATH=/app/recognizers
+    volumes:
+      - ./presidio/recognizers:/app/recognizers:ro
+    networks:
+      - sovereign_net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  presidio-anonymizer:
+    image: mcr.microsoft.com/presidio-anonymizer:2.2.354
+    container_name: sovereign_presidio_anonymizer
+    restart: unless-stopped
+    networks:
+      - sovereign_net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  litellm:
+    image: ghcr.io/berriai/litellm:main-v1.52.6
+    container_name: sovereign_litellm
+    restart: unless-stopped
+    command: ["--config", "/app/config.yaml", "--port", "4000", "--host", "0.0.0.0"]
+    environment:
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY}
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-sovereign_admin}:${POSTGRES_PASSWORD:-change_me_strong_password}@postgres:5432/${POSTGRES_DB:-ai_governance_ledger}
+      - GATEWAY_LEDGER_DATABASE_URL=postgresql://gateway_writer_user:${GATEWAY_DB_PASSWORD:-change_me_gateway_pw}@postgres:5432/${POSTGRES_DB:-ai_governance_ledger}
+      - PRESIDIO_ANALYZER_URL=http://presidio-analyzer:3000
+      - PRESIDIO_ANONYMIZER_URL=http://presidio-anonymizer:3000
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL}
+      - PYTHONPATH=/app
+    volumes:
+      - ./litellm/config.yaml:/app/config.yaml:ro
+      - ./gateway:/app/gateway:ro
+    networks:
+      - sovereign_net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      presidio-analyzer:
+        condition: service_healthy
+      presidio-anonymizer:
+        condition: service_healthy
+
+  ledger-verifier:
+    build:
+      context: ./verifier
+      dockerfile: Dockerfile
+    container_name: sovereign_ledger_verifier
+    restart: unless-stopped
+    environment:
+      - DATABASE_URL=postgresql://verifier_user:${VERIFIER_DB_PASSWORD:-change_me_verifier_pw}@postgres:5432/${POSTGRES_DB:-ai_governance_ledger}
+      - ANCHOR_STORE_PATH=/var/lib/sovereign/anchors/ledger_anchor.jsonl
+      - ANCHOR_S3_BUCKET=${ANCHOR_S3_BUCKET:-}
+      - ANCHOR_S3_LOCK_MODE=${ANCHOR_S3_LOCK_MODE:-GOVERNANCE}
+      - ANCHOR_S3_RETENTION_DAYS=${ANCHOR_S3_RETENTION_DAYS:-365}
+      - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL}
+      - VERIFY_INTERVAL_SECONDS=${VERIFY_INTERVAL_SECONDS:-300}
+    volumes:
+      - anchor_data:/var/lib/sovereign/anchors
+    networks:
+      - sovereign_net
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  console:
+    build:
+      context: ./console
+      dockerfile: Dockerfile
+    container_name: sovereign_console
+    restart: unless-stopped
+    environment:
+      - DATABASE_URL=postgresql://console_reader_user:${CONSOLE_DB_PASSWORD:-change_me_console_pw}@postgres:5432/${POSTGRES_DB:-ai_governance_ledger}
+      - WORKFLOWS_URL=http://workflows:4100
+      - JWT_JWKS_URL=${JWT_JWKS_URL:-}
+      - JWT_ISSUER=${JWT_ISSUER:-}
+      - JWT_AUDIENCE=${JWT_AUDIENCE:-}
+      - JWT_SECRET=${JWT_SECRET:-}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+    networks:
+      - sovereign_net
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  workflows:
+    build:
+      context: ./workflows
+      dockerfile: Dockerfile
+    container_name: sovereign_workflows
+    restart: unless-stopped
+    environment:
+      - DATABASE_URL=postgresql://workflow_runner_user:${WORKFLOWS_DB_PASSWORD:-change_me_workflows_pw}@postgres:5432/${POSTGRES_DB:-ai_governance_ledger}
+      - COMPOSIO_API_KEY=${COMPOSIO_API_KEY:-}
+      - COMPOSIO_API_URL=${COMPOSIO_API_URL:-https://backend.composio.dev/api/v2/actions/execute}
+    networks:
+      - sovereign_net
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+networks:
+  sovereign_net:
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:
+  postgres_data:
+  anchor_data:
