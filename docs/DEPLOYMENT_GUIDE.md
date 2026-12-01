@@ -31,8 +31,8 @@ git clone https://github.com/orkestrodev/vercillion.git
 cd vercillion
 ```
 
-### Option A: Interactive Secret Management Wizard UI *(Recommended)*
-Launch the localhost-only setup wizard (`127.0.0.1:3099`), generate strong random database and master secrets with one click, and write `.env` with `0600` permissions:
+### Option A: Interactive Client Onboarding Wizard UI *(Recommended)*
+Launch the localhost-only onboarding wizard (`127.0.0.1:3099`) to generate CSPRNG secrets (`.env` with `0600` permissions), run live JWKS/Slack/Docker pre-flight checks, seed department cost centers (`db/init/006_seed_cost_centers.sql`), configure regional PII recognizers (`presidio/recognizers/*.yaml`) with live redaction preview, and generate `litellm/config.yaml`:
 
 ```bash
 node scripts/setup-wizard.mjs

@@ -1,13 +1,20 @@
 #!/usr/bin/env node
 /**
- * Sovereign AI Gateway — Local Interactive Secret Management Setup Wizard
- * Binds strictly to 127.0.0.1:3099, writes .env with mode 0600, and exits.
+ * Sovereign AI Gateway — Local Interactive Client Onboarding Wizard (v1.1.0)
+ * Binds strictly to 127.0.0.1:3099.
+ * Covers:
+ *   1-4. Core Secrets, Ingress/JWKS, Providers, WORM S3 & Slack (.env chmod 600)
+ *   5.   Pre-Flight Connectivity & Readiness Checks
+ *   6.   Department Cost Centers & Virtual Key Provisioning (db/init/006_seed_cost_centers.sql)
+ *   7.   Regional PII Policy & Recognizer Selector (presidio/recognizers/*.yaml + live preview)
+ *   8.   LLM Provider & Fallback Router (litellm/config.yaml)
  */
 
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const REQUIRED_KEYS = [
@@ -23,6 +30,9 @@ const REQUIRED_KEYS = [
 ];
 
 const PLACEHOLDER_SUBSTRINGS = ["change_me", "placeholder", "YOUR_WORKSPACE"];
+const COST_CENTER_CODE_RE = /^[A-Z0-9-]{3,64}$/;
+const REGION_RE = /^[A-Z]{2,8}$/;
+const MODEL_NAME_RE = /^[a-zA-Z0-9._:/-]{2,128}$/;
 
 export function generateSecrets() {
   const hex = () => randomBytes(24).toString("hex");
@@ -49,10 +59,7 @@ export function validateConfig(cfg) {
     if (/[\r\n]/.test(val)) {
       errors.push(`${key} must not contain newline characters`);
     }
-    if (
-      key.endsWith("PASSWORD") ||
-      key === "LITELLM_MASTER_KEY"
-    ) {
+    if (key.endsWith("PASSWORD") || key === "LITELLM_MASTER_KEY") {
       if (PLACEHOLDER_SUBSTRINGS.some((p) => val.includes(p))) {
         errors.push(`${key} must not use a default placeholder value`);
       }
@@ -120,35 +127,308 @@ export function writeEnvFile(targetPath, cfg) {
   chmodSync(targetPath, 0o600);
 }
 
+// --- 5. Pre-Flight Connectivity & Readiness Checks ---
+
+export async function runPreflightChecks({ jwksUrl = "", slackWebhookUrl = "" } = {}, fetchImpl = fetch) {
+  const results = { dockerCompose: { ok: false, detail: "" }, jwks: null, slack: null };
+
+  try {
+    const out = execFileSync("docker", ["compose", "version"], { encoding: "utf-8", timeout: 5000 }).trim();
+    results.dockerCompose = { ok: true, detail: out };
+  } catch (err) {
+    results.dockerCompose = { ok: false, detail: err instanceof Error ? err.message : String(err) };
+  }
+
+  if (jwksUrl.trim()) {
+    try {
+      const parsed = new URL(jwksUrl.trim());
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        throw new Error("JWKS URL must use http or https");
+      }
+      const resp = await fetchImpl(parsed.toString(), { signal: AbortSignal.timeout(5000) });
+      if (!resp.ok) {
+        results.jwks = { ok: false, detail: `HTTP ${resp.status}` };
+      } else {
+        const body = await resp.json();
+        const valid = Array.isArray(body?.keys) && body.keys.length > 0;
+        results.jwks = {
+          ok: valid,
+          detail: valid ? `Found ${body.keys.length} JWK(s)` : "Response missing non-empty keys[] array",
+        };
+      }
+    } catch (err) {
+      results.jwks = { ok: false, detail: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  if (slackWebhookUrl.trim()) {
+    try {
+      const parsed = new URL(slackWebhookUrl.trim());
+      if (parsed.protocol !== "https:" || parsed.hostname !== "hooks.slack.com") {
+        results.slack = { ok: false, detail: "Slack webhook must be https://hooks.slack.com/..." };
+      } else {
+        const resp = await fetchImpl(parsed.toString(), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: "Sovereign AI Gateway pre-flight connectivity check OK." }),
+          signal: AbortSignal.timeout(5000),
+        });
+        results.slack = { ok: resp.ok, detail: resp.ok ? "Test alert delivered" : `HTTP ${resp.status}` };
+      }
+    } catch (err) {
+      results.slack = { ok: false, detail: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  return results;
+}
+
+// --- 6. Cost Centers & Virtual Key Provisioning ---
+
+function escapeSqlLiteral(val) {
+  return String(val).replaceAll("'", "''");
+}
+
+export function generateCostCentersSql(centers) {
+  if (!Array.isArray(centers) || centers.length === 0) {
+    throw new Error("At least one cost center is required");
+  }
+  const rows = centers.map((c) => {
+    const code = String(c.department_code ?? "").trim().toUpperCase();
+    const name = String(c.department_name ?? "").trim();
+    const region = String(c.region ?? "").trim().toUpperCase();
+    const budget = Number(c.monthly_budget_usd);
+    const threshold = Number(c.alert_threshold_pct ?? 80);
+
+    if (!COST_CENTER_CODE_RE.test(code)) {
+      throw new Error(`Invalid department_code: ${code}`);
+    }
+    if (!name || /[\r\n]/.test(name)) {
+      throw new Error(`Invalid department_name for ${code}`);
+    }
+    if (!REGION_RE.test(region)) {
+      throw new Error(`Invalid region for ${code}: ${region}`);
+    }
+    if (!Number.isFinite(budget) || budget < 0) {
+      throw new Error(`Invalid monthly_budget_usd for ${code}`);
+    }
+    if (!Number.isFinite(threshold) || threshold < 1 || threshold > 100) {
+      throw new Error(`Invalid alert_threshold_pct for ${code}`);
+    }
+    return `  ('${code}', '${escapeSqlLiteral(name)}', '${region}', ${budget.toFixed(2)}, ${threshold.toFixed(2)})`;
+  });
+
+  return [
+    "-- 006_seed_cost_centers.sql: Generated by Sovereign AI Gateway Setup Wizard",
+    "INSERT INTO department_cost_centers",
+    "  (department_code, department_name, region, monthly_budget_usd, alert_threshold_pct)",
+    "VALUES",
+    rows.join(",\n"),
+    "ON CONFLICT (department_code) DO UPDATE SET",
+    "  department_name = EXCLUDED.department_name,",
+    "  region = EXCLUDED.region,",
+    "  monthly_budget_usd = EXCLUDED.monthly_budget_usd,",
+    "  alert_threshold_pct = EXCLUDED.alert_threshold_pct,",
+    "  updated_at = NOW();",
+    "",
+  ].join("\n");
+}
+
+export function generateVirtualKeyCommands(centers, domain = "ai-gateway.client.com") {
+  const safeDomain = String(domain || "ai-gateway.client.com").replace(/[\r\n]/g, "");
+  return centers.map((c) => {
+    const code = String(c.department_code ?? "").trim().toUpperCase();
+    return `curl -sS -X POST "https://${safeDomain}/key/generate" -H "Authorization: Bearer \${LITELLM_MASTER_KEY}" -H "Content-Type: application/json" -d '{"team_id":"${code}","metadata":{"department_code":"${code}"}}'`;
+  });
+}
+
+// --- 7. Regional PII Recognizer Selector & Live Preview ---
+
+const RECOGNIZER_TEMPLATES = {
+  gcc: (score) => `recognizers:
+  - name: "Emirates ID Recognizer"
+    supported_language: "en"
+    supported_entity: "GCC_EMIRATES_ID"
+    patterns:
+      - name: "emirates_id_standard"
+        regex: "\\\\b784-[0-9]{4}-[0-9]{7}-[0-9]\\\\b"
+        score: ${score}
+      - name: "emirates_id_unformatted"
+        regex: "\\\\b784[0-9]{12}\\\\b"
+        score: ${Math.max(0.1, Number((score - 0.15).toFixed(2)))}
+    context: ["emirates id", "eid", "uae id", "resident id"]
+
+  - name: "Saudi National ID Recognizer"
+    supported_language: "en"
+    supported_entity: "GCC_SAUDI_NATIONAL_ID"
+    patterns:
+      - name: "saudi_national_id"
+        regex: "\\\\b[12][0-9]{9}\\\\b"
+        score: ${Math.max(0.1, Number((score - 0.2).toFixed(2)))}
+    context: ["saudi id", "iqama", "national id", "ksa"]
+`,
+  eu: (score) => `recognizers:
+  - name: "EU IBAN Recognizer"
+    supported_language: "en"
+    supported_entity: "EU_IBAN"
+    patterns:
+      - name: "eu_iban_standard"
+        regex: "\\\\b[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}\\\\b"
+        score: ${score}
+    context: ["iban", "bank account", "sepa", "bic"]
+
+  - name: "EU National ID Recognizer"
+    supported_language: "en"
+    supported_entity: "EU_NATIONAL_ID"
+    patterns:
+      - name: "eu_vat_tin"
+        regex: "\\\\b(DE|FR|IT|ES|NL)[0-9A-Z]{8,12}\\\\b"
+        score: ${Math.max(0.1, Number((score - 0.15).toFixed(2)))}
+    context: ["tax id", "tin", "vat", "national id"]
+`,
+  us: (score) => `recognizers:
+  - name: "US SSN Recognizer"
+    supported_language: "en"
+    supported_entity: "US_SSN"
+    patterns:
+      - name: "us_ssn_dashed"
+        regex: "\\\\b(?!000|666|9\\\\d{2})\\\\d{3}-(?!00)\\\\d{2}-(?!0000)\\\\d{4}\\\\b"
+        score: ${score}
+      - name: "us_ssn_nodash"
+        regex: "\\\\b(?!000|666|9\\\\d{2})\\\\d{3}(?!00)\\\\d{2}(?!0000)\\\\d{4}\\\\b"
+        score: ${Math.max(0.1, Number((score - 0.25).toFixed(2)))}
+    context: ["ssn", "social security", "taxpayer", "tin"]
+`,
+};
+
+export function generateRecognizerFiles({ gcc = true, eu = true, us = true, threshold = 0.85 } = {}) {
+  const score = Number(threshold);
+  if (!Number.isFinite(score) || score < 0.1 || score > 1.0) {
+    throw new Error("threshold must be between 0.1 and 1.0");
+  }
+  const fixedScore = Number(score.toFixed(2));
+  return {
+    "gcc.yaml": gcc ? RECOGNIZER_TEMPLATES.gcc(fixedScore) : "recognizers: []\n",
+    "eu.yaml": eu ? RECOGNIZER_TEMPLATES.eu(fixedScore) : "recognizers: []\n",
+    "us.yaml": us ? RECOGNIZER_TEMPLATES.us(fixedScore) : "recognizers: []\n",
+  };
+}
+
+export function previewRedaction(text, { gcc = true, eu = true, us = true } = {}) {
+  let redacted = String(text ?? "");
+  const entities = [];
+  const rules = [];
+  if (gcc) {
+    rules.push(["GCC_EMIRATES_ID", /\b784-[0-9]{4}-[0-9]{7}-[0-9]\b/g]);
+    rules.push(["GCC_SAUDI_NATIONAL_ID", /\b[12][0-9]{9}\b/g]);
+  }
+  if (eu) {
+    rules.push(["EU_IBAN", /\b[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}\b/g]);
+  }
+  if (us) {
+    rules.push(["US_SSN", /\b(?!000|666|9\d{2})\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b/g]);
+  }
+  for (const [label, regex] of rules) {
+    redacted = redacted.replace(regex, (match) => {
+      entities.push({ entity_type: label, matched: match });
+      return `<${label}>`;
+    });
+  }
+  return { redacted, entities };
+}
+
+// --- 8. LLM Provider & Fallback Router (litellm/config.yaml) ---
+
+export function generateLiteLLMConfig(routes) {
+  if (!Array.isArray(routes) || routes.length === 0) {
+    throw new Error("At least one model route is required");
+  }
+  const modelLines = ["model_list:"];
+  const names = [];
+
+  for (const r of routes) {
+    const modelName = String(r.model_name ?? "").trim();
+    const providerModel = String(r.model ?? "").trim();
+    const apiKeyEnv = String(r.api_key_env ?? "").trim();
+    const apiBase = String(r.api_base ?? "").trim();
+
+    if (!MODEL_NAME_RE.test(modelName) || !MODEL_NAME_RE.test(providerModel)) {
+      throw new Error(`Invalid model route: ${modelName} -> ${providerModel}`);
+    }
+    if (apiKeyEnv && !/^[A-Z0-9_]+$/.test(apiKeyEnv)) {
+      throw new Error(`Invalid api_key_env: ${apiKeyEnv}`);
+    }
+    if (apiBase && /[\r\n]/.test(apiBase)) {
+      throw new Error(`Invalid api_base for ${modelName}`);
+    }
+
+    names.push(modelName);
+    modelLines.push(`  - model_name: ${modelName}`);
+    modelLines.push("    litellm_params:");
+    modelLines.push(`      model: ${providerModel}`);
+    if (apiKeyEnv) {
+      modelLines.push(`      api_key: os.environ/${apiKeyEnv}`);
+    }
+    if (apiBase) {
+      modelLines.push(`      api_base: ${apiBase}`);
+    }
+  }
+
+  const fallbackBlock =
+    names.length > 1
+      ? ["", "router_settings:", "  fallbacks:", `    - ${names[0]}: [${names.slice(1).map((n) => `"${n}"`).join(", ")}]`]
+      : [];
+
+  return [
+    ...modelLines,
+    ...fallbackBlock,
+    "",
+    "general_settings:",
+    "  master_key: os.environ/LITELLM_MASTER_KEY",
+    "  database_url: os.environ/DATABASE_URL",
+    "  store_model_in_db: true",
+    "",
+    "litellm_settings:",
+    "  callbacks:",
+    "    - gateway.redaction_hook.redaction_hook",
+    "    - gateway.budget_hook.budget_hook",
+    "    - gateway.ledger_callback.ledger_callback",
+    "  drop_params: true",
+    "  request_timeout: 60",
+    "",
+  ].join("\n");
+}
+
 const WIZARD_HTML = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Sovereign AI Gateway — Setup Wizard</title>
+  <title>Sovereign AI Gateway — Client Onboarding Wizard</title>
   <style>
     body { font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 2rem; }
-    .card { max-width: 720px; margin: 0 auto; background: #1e293b; border-radius: 12px; padding: 2rem; box-shadow: 0 10px 30px rgba(0,0,0,.35); }
+    .card { max-width: 820px; margin: 0 auto; background: #1e293b; border-radius: 12px; padding: 2rem; box-shadow: 0 10px 30px rgba(0,0,0,.35); }
     h1 { margin-top: 0; font-size: 1.5rem; }
-    h2 { font-size: 1.1rem; color: #38bdf8; margin-top: 1.5rem; }
+    h2 { font-size: 1.1rem; color: #38bdf8; margin-top: 1.75rem; border-top: 1px solid #334155; padding-top: 1rem; }
     .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
     label { display: flex; flex-direction: column; font-size: 0.85rem; gap: 0.25rem; }
-    input, select { padding: 0.5rem; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; }
-    .actions { display: flex; gap: 0.75rem; margin-top: 1.5rem; }
-    button { padding: 0.6rem 1.2rem; border: none; border-radius: 6px; cursor: pointer; font-weight: 600; }
+    .inline { flex-direction: row; align-items: center; gap: 0.5rem; }
+    input, select, textarea { padding: 0.5rem; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; font-family: inherit; }
+    .actions { display: flex; gap: 0.75rem; margin-top: 0.75rem; flex-wrap: wrap; }
+    button { padding: 0.55rem 1.1rem; border: none; border-radius: 6px; cursor: pointer; font-weight: 600; }
     .primary { background: #16a34a; color: #fff; }
     .secondary { background: #2563eb; color: #fff; }
-    #status { margin-top: 1rem; padding: 0.75rem; border-radius: 6px; display: none; }
+    .out { margin-top: 0.75rem; padding: 0.75rem; border-radius: 6px; font-family: monospace; font-size: 0.8rem; white-space: pre-wrap; display: none; }
     .ok { background: #14532d; color: #bbf7d0; }
     .err { background: #7f1d1d; color: #fecaca; }
   </style>
 </head>
 <body>
   <div class="card">
-    <h1>Sovereign AI Gateway — Interactive Secret Setup Wizard</h1>
-    <p>Bound strictly to <code>127.0.0.1</code>. Writes <code>.env</code> with <code>0600</code> permissions.</p>
+    <h1>Sovereign AI Gateway — Client Onboarding Wizard (v1.1)</h1>
+    <p>Bound strictly to <code>127.0.0.1</code>. Configures secrets, pre-flight checks, cost centers, PII policies, and LLM routing.</p>
 
-    <h2>1. Core Database &amp; Master Secrets</h2>
-    <button type="button" class="secondary" onclick="genSecrets()">Generate Strong Random Secrets</button>
+    <h2>1. Core Secrets, Ingress &amp; WORM Anchor (.env)</h2>
+    <div class="actions"><button type="button" class="secondary" onclick="genSecrets()">Generate Strong Random Secrets</button></div>
     <div class="grid" style="margin-top:0.75rem;">
       <label>POSTGRES_USER <input id="POSTGRES_USER" value="sovereign_admin" /></label>
       <label>POSTGRES_DB <input id="POSTGRES_DB" value="ai_governance_ledger" /></label>
@@ -158,41 +438,64 @@ const WIZARD_HTML = `<!doctype html>
       <label>CONSOLE_DB_PASSWORD <input id="CONSOLE_DB_PASSWORD" type="password" /></label>
       <label>VERIFIER_DB_PASSWORD <input id="VERIFIER_DB_PASSWORD" type="password" /></label>
       <label>WORKFLOWS_DB_PASSWORD <input id="WORKFLOWS_DB_PASSWORD" type="password" /></label>
-    </div>
-
-    <h2>2. Ingress TLS &amp; Enterprise SSO / JWT</h2>
-    <div class="grid">
       <label>CADDY_DOMAIN <input id="CADDY_DOMAIN" value="ai-gateway.client.com" /></label>
       <label>JWT_AUDIENCE <input id="JWT_AUDIENCE" value="sovereign-ai-gateway" /></label>
       <label>JWT_JWKS_URL <input id="JWT_JWKS_URL" placeholder="https://idp.client.com/.well-known/jwks.json" /></label>
       <label>JWT_ISSUER <input id="JWT_ISSUER" placeholder="https://idp.client.com/" /></label>
-    </div>
-
-    <h2>3. LLM Providers &amp; Workflows</h2>
-    <div class="grid">
       <label>OPENAI_API_KEY <input id="OPENAI_API_KEY" type="password" /></label>
       <label>ANTHROPIC_API_KEY <input id="ANTHROPIC_API_KEY" type="password" /></label>
       <label>GROQ_API_KEY <input id="GROQ_API_KEY" type="password" /></label>
       <label>COMPOSIO_API_KEY <input id="COMPOSIO_API_KEY" type="password" /></label>
-    </div>
-
-    <h2>4. WORM Anchor Store &amp; Alerting</h2>
-    <div class="grid">
       <label>ANCHOR_S3_BUCKET <input id="ANCHOR_S3_BUCKET" placeholder="client-sovereign-anchors" /></label>
       <label>ANCHOR_S3_LOCK_MODE
-        <select id="ANCHOR_S3_LOCK_MODE">
-          <option value="GOVERNANCE">GOVERNANCE</option>
-          <option value="COMPLIANCE">COMPLIANCE</option>
-        </select>
+        <select id="ANCHOR_S3_LOCK_MODE"><option value="GOVERNANCE">GOVERNANCE</option><option value="COMPLIANCE">COMPLIANCE</option></select>
       </label>
       <label>ANCHOR_S3_RETENTION_DAYS <input id="ANCHOR_S3_RETENTION_DAYS" type="number" value="365" /></label>
       <label>SLACK_WEBHOOK_URL <input id="SLACK_WEBHOOK_URL" type="password" /></label>
     </div>
-
     <div class="actions">
+      <button type="button" class="secondary" onclick="runPreflight()">Run Pre-Flight Checks</button>
       <button type="button" class="primary" onclick="saveEnv()">Write .env (chmod 600)</button>
     </div>
-    <div id="status"></div>
+    <div id="envStatus" class="out"></div>
+
+    <h2>2. Department Cost Centers &amp; Virtual Keys</h2>
+    <div class="grid">
+      <label>Cost Center Code <input id="cc_code" value="CC-AE-FIN" /></label>
+      <label>Department Name <input id="cc_name" value="UAE Finance" /></label>
+      <label>Region <input id="cc_region" value="AE" /></label>
+      <label>Monthly Budget (USD) <input id="cc_budget" type="number" value="5000" /></label>
+    </div>
+    <div class="actions">
+      <button type="button" class="primary" onclick="saveCostCenters()">Write 006_seed_cost_centers.sql &amp; Show Key Command</button>
+    </div>
+    <div id="ccStatus" class="out"></div>
+
+    <h2>3. Regional PII Policy &amp; Live Redaction Preview</h2>
+    <div class="actions">
+      <label class="inline"><input type="checkbox" id="pii_gcc" checked /> GCC (Emirates ID, Saudi ID)</label>
+      <label class="inline"><input type="checkbox" id="pii_eu" checked /> EU (IBAN, VAT/TIN)</label>
+      <label class="inline"><input type="checkbox" id="pii_us" checked /> US (SSN)</label>
+      <label class="inline">Score <input type="number" id="pii_score" step="0.05" min="0.1" max="1" value="0.85" style="width:70px" /></label>
+    </div>
+    <label style="margin-top:0.5rem;">Test Prompt <input id="pii_sample" value="Wire to DE89370400440532013000 for Emirates ID 784-1990-1234567-1" /></label>
+    <div class="actions">
+      <button type="button" class="secondary" onclick="testPii()">Preview Redaction</button>
+      <button type="button" class="primary" onclick="savePii()">Write presidio/recognizers/*.yaml</button>
+    </div>
+    <div id="piiStatus" class="out"></div>
+
+    <h2>4. LLM Provider &amp; Fallback Router (litellm/config.yaml)</h2>
+    <div class="grid">
+      <label>Primary Model Alias <input id="m1_alias" value="sovereign-gpt-4o" /></label>
+      <label>Primary Provider Model <input id="m1_model" value="openai/gpt-4o" /></label>
+      <label>Fallback Model Alias <input id="m2_alias" value="sovereign-claude-sonnet" /></label>
+      <label>Fallback Provider Model <input id="m2_model" value="anthropic/claude-3-5-sonnet-20241022" /></label>
+    </div>
+    <div class="actions">
+      <button type="button" class="primary" onclick="saveLiteLLM()">Write litellm/config.yaml</button>
+    </div>
+    <div id="llmStatus" class="out"></div>
   </div>
   <script>
     const FIELDS = [
@@ -202,38 +505,108 @@ const WIZARD_HTML = `<!doctype html>
       "OPENAI_API_KEY","ANTHROPIC_API_KEY","GROQ_API_KEY","COMPOSIO_API_KEY",
       "ANCHOR_S3_BUCKET","ANCHOR_S3_LOCK_MODE","ANCHOR_S3_RETENTION_DAYS","SLACK_WEBHOOK_URL"
     ];
+    function show(id, ok, text) {
+      const el = document.getElementById(id);
+      el.style.display = "block";
+      el.className = "out " + (ok ? "ok" : "err");
+      el.textContent = text;
+    }
     async function genSecrets() {
-      const res = await fetch("/api/generate", { method: "POST" });
+      const data = await (await fetch("/api/generate", { method: "POST" })).json();
+      for (const [k, v] of Object.entries(data)) { const el = document.getElementById(k); if (el) el.value = v; }
+    }
+    async function runPreflight() {
+      const res = await fetch("/api/preflight", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jwksUrl: document.getElementById("JWT_JWKS_URL").value, slackWebhookUrl: document.getElementById("SLACK_WEBHOOK_URL").value })
+      });
       const data = await res.json();
-      for (const [k, v] of Object.entries(data)) {
-        const el = document.getElementById(k);
-        if (el) el.value = v;
-      }
+      show("envStatus", res.ok, JSON.stringify(data, null, 2));
     }
     async function saveEnv() {
       const payload = {};
       for (const id of FIELDS) payload[id] = document.getElementById(id).value;
-      const res = await fetch("/api/save", {
+      const res = await fetch("/api/save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      const data = await res.json();
+      show("envStatus", res.ok, res.ok ? "Saved .env (0600)." : "Error: " + data.error);
+    }
+    async function saveCostCenters() {
+      const payload = {
+        domain: document.getElementById("CADDY_DOMAIN").value,
+        centers: [{
+          department_code: document.getElementById("cc_code").value,
+          department_name: document.getElementById("cc_name").value,
+          region: document.getElementById("cc_region").value,
+          monthly_budget_usd: Number(document.getElementById("cc_budget").value),
+          alert_threshold_pct: 80
+        }]
+      };
+      const res = await fetch("/api/cost-centers", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      const data = await res.json();
+      show("ccStatus", res.ok, res.ok ? "Saved db/init/006_seed_cost_centers.sql\\nKey command:\\n" + data.commands.join("\\n") : "Error: " + data.error);
+    }
+    async function testPii() {
+      const res = await fetch("/api/test-redaction", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
+        body: JSON.stringify({
+          text: document.getElementById("pii_sample").value,
+          gcc: document.getElementById("pii_gcc").checked,
+          eu: document.getElementById("pii_eu").checked,
+          us: document.getElementById("pii_us").checked
+        })
       });
       const data = await res.json();
-      const el = document.getElementById("status");
-      el.style.display = "block";
-      if (res.ok) {
-        el.className = "ok";
-        el.textContent = "Saved .env (0600). Next step: run 'docker compose up -d --build'";
-      } else {
-        el.className = "err";
-        el.textContent = "Validation error: " + data.error;
-      }
+      show("piiStatus", res.ok, "Redacted: " + data.redacted + "\\nEntities: " + JSON.stringify(data.entities));
+    }
+    async function savePii() {
+      const res = await fetch("/api/recognizers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          gcc: document.getElementById("pii_gcc").checked,
+          eu: document.getElementById("pii_eu").checked,
+          us: document.getElementById("pii_us").checked,
+          threshold: Number(document.getElementById("pii_score").value)
+        })
+      });
+      const data = await res.json();
+      show("piiStatus", res.ok, res.ok ? "Updated presidio/recognizers/{gcc,eu,us}.yaml" : "Error: " + data.error);
+    }
+    async function saveLiteLLM() {
+      const res = await fetch("/api/litellm-config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          routes: [
+            { model_name: document.getElementById("m1_alias").value, model: document.getElementById("m1_model").value, api_key_env: "OPENAI_API_KEY" },
+            { model_name: document.getElementById("m2_alias").value, model: document.getElementById("m2_model").value, api_key_env: "ANTHROPIC_API_KEY" }
+          ]
+        })
+      });
+      const data = await res.json();
+      show("llmStatus", res.ok, res.ok ? "Saved litellm/config.yaml" : "Error: " + data.error);
     }
   </script>
 </body>
 </html>`;
 
-export function createWizardServer(envPath = resolve(process.cwd(), ".env")) {
+async function readJson(req) {
+  const chunks = [];
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf-8"));
+}
+
+function json(res, status, body) {
+  res.writeHead(status, { "Content-Type": "application/json" });
+  res.end(JSON.stringify(body));
+}
+
+export function createWizardServer(rootDir = process.cwd()) {
+  const envPath = resolve(rootDir, ".env");
   return createServer(async (req, res) => {
     const url = req.url ?? "/";
     const method = req.method ?? "GET";
@@ -242,37 +615,80 @@ export function createWizardServer(envPath = resolve(process.cwd(), ".env")) {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
       return res.end(WIZARD_HTML);
     }
-
     if (method === "POST" && url === "/api/generate") {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      return res.end(JSON.stringify(generateSecrets()));
+      return json(res, 200, generateSecrets());
     }
-
-    if (method === "POST" && url === "/api/save") {
-      const chunks = [];
-      for await (const chunk of req) {
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-      }
+    if (method === "POST" && url === "/api/preflight") {
       try {
-        const body = JSON.parse(Buffer.concat(chunks).toString("utf-8"));
-        writeEnvFile(envPath, body);
-        res.writeHead(200, { "Content-Type": "application/json" });
-        return res.end(JSON.stringify({ status: "saved", path: envPath }));
+        const body = await readJson(req);
+        return json(res, 200, await runPreflightChecks(body));
       } catch (err) {
-        res.writeHead(400, { "Content-Type": "application/json" });
-        return res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+        return json(res, 400, { error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    if (method === "POST" && url === "/api/save") {
+      try {
+        writeEnvFile(envPath, await readJson(req));
+        return json(res, 200, { status: "saved", path: envPath });
+      } catch (err) {
+        return json(res, 400, { error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    if (method === "POST" && url === "/api/cost-centers") {
+      try {
+        const body = await readJson(req);
+        const sql = generateCostCentersSql(body.centers);
+        const outPath = resolve(rootDir, "db/init/006_seed_cost_centers.sql");
+        mkdirSync(dirname(outPath), { recursive: true });
+        writeFileSync(outPath, sql, "utf-8");
+        const commands = generateVirtualKeyCommands(body.centers, body.domain);
+        return json(res, 200, { status: "saved", path: outPath, commands });
+      } catch (err) {
+        return json(res, 400, { error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    if (method === "POST" && url === "/api/test-redaction") {
+      try {
+        const body = await readJson(req);
+        return json(res, 200, previewRedaction(body.text, body));
+      } catch (err) {
+        return json(res, 400, { error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    if (method === "POST" && url === "/api/recognizers") {
+      try {
+        const body = await readJson(req);
+        const files = generateRecognizerFiles(body);
+        const recDir = resolve(rootDir, "presidio/recognizers");
+        mkdirSync(recDir, { recursive: true });
+        for (const [fname, content] of Object.entries(files)) {
+          writeFileSync(resolve(recDir, fname), content, "utf-8");
+        }
+        return json(res, 200, { status: "saved", files: Object.keys(files) });
+      } catch (err) {
+        return json(res, 400, { error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    if (method === "POST" && url === "/api/litellm-config") {
+      try {
+        const body = await readJson(req);
+        const yaml = generateLiteLLMConfig(body.routes);
+        const outPath = resolve(rootDir, "litellm/config.yaml");
+        mkdirSync(dirname(outPath), { recursive: true });
+        writeFileSync(outPath, yaml, "utf-8");
+        return json(res, 200, { status: "saved", path: outPath });
+      } catch (err) {
+        return json(res, 400, { error: err instanceof Error ? err.message : String(err) });
       }
     }
 
-    res.writeHead(404, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ error: "Not found" }));
+    return json(res, 404, { error: "Not found" });
   });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.WIZARD_PORT ?? 3099);
-  const envPath = resolve(process.cwd(), ".env");
-  createWizardServer(envPath).listen(port, "127.0.0.1", () => {
-    console.log(`Sovereign Setup Wizard running at http://127.0.0.1:${port} (writing to ${envPath})`);
+  createWizardServer(process.cwd()).listen(port, "127.0.0.1", () => {
+    console.log(`Sovereign Onboarding Wizard running at http://127.0.0.1:${port}`);
   });
 }
