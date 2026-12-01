@@ -9,7 +9,7 @@ This guide provides a step-by-step runbook for deploying and onboarding the **So
 ### Host Requirements
 - **OS:** Ubuntu 22.04 / 24.04 LTS (or RHEL 9 / Debian 12)
 - **Compute:** Minimum 4 vCPU, 16 GB RAM, 100 GB SSD (Presidio NLP models require ~4–6 GB RAM)
-- **Runtime:** Docker Engine `>= 24.0` and Docker Compose v2 (`docker compose version`)
+- **Runtime:** Docker Engine `>= 24.0`, Docker Compose v2 (`docker compose version`), and Node.js `>= 22` (for the interactive Setup Wizard UI)
 - **Network:**
   - Inbound TCP `80` and `443` allowed from corporate VPN/clients to the gateway host (only `caddy` publishes ports).
   - Outbound HTTPS `443` allowed to configured LLM providers, IdP JWKS endpoint, Slack webhook, and S3 anchor bucket.
@@ -145,6 +145,9 @@ curl -fsS https://ai-gateway.client.com/health
 ## 5. Step 4 — Onboard Department Cost Centers & Virtual Keys
 
 ### 5.1 Register Cost Centers in PostgreSQL
+> [!NOTE]
+> If you configured cost centers in the Onboarding Wizard (`db/init/006_seed_cost_centers.sql`) before initial startup, they are already seeded automatically and you can skip to **5.2**.
+
 Insert one row per department cost center (`CC-REGION-CODE` format) with its monthly USD budget ceiling and Slack alert threshold:
 
 ```bash

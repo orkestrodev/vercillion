@@ -15,6 +15,7 @@ Self-hosted, single-host AI governance gateway enforcing pre-egress PII redactio
 - `verifier`: [./verifier/README.md](./verifier/README.md) - Scheduled SHA-256 hash-chain verifier and S3 Object Lock anchoring daemon.
 - `console`: [./console/README.md](./console/README.md) - Next.js 15 Executive FinOps Console, JWT/JWKS approvals API, and Groq voice intent route.
 - `workflows`: [./workflows/README.md](./workflows/README.md) - Human-in-the-loop ERP/CRM approval state machine, PostgreSQL store, HTTP server, and Composio wrapper.
+- `scripts`: [./scripts/README.md](./scripts/README.md) - Localhost-only interactive Client Onboarding Wizard UI (`setup-wizard.mjs`).
 
 ## Global Invariants
 - **Fail-Closed Privacy & Budgets:** Presidio unavailability sets `BLOCKED_PII` and rejects the prompt before egress; budget lookup failures or spend `>= monthly_budget_usd` reject with `BLOCKED_BUDGET`.
@@ -27,14 +28,13 @@ Self-hosted, single-host AI governance gateway enforcing pre-egress PII redactio
 - Outbound network traffic is restricted to configured LLM providers, IdP JWKS, Slack alerting webhook, S3 Object Lock anchor bucket, Groq API, and Composio API.
 
 ## System Verification
-- Run: `ruff check gateway/ verifier/ tests/ && pytest tests/ -v && npm --prefix console test && npm --prefix workflows test`
+- Run: `ruff check gateway/ verifier/ tests/ && pytest tests/ -v && npm --prefix console test && npm --prefix workflows test && node --test tests/test_setup_wizard.mjs`
 
 ## Quickstart & Deployment
 - **Step-by-Step Client Deployment:** [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md)
 - **Operations & Incident Runbook:** [docs/OPERATIONS.md](docs/OPERATIONS.md)
 
 ```bash
-cp .env.example .env
-# Edit .env with strong credentials and provider keys
+node scripts/setup-wizard.mjs   # Launch localhost-only Onboarding Wizard (127.0.0.1:3099)
 docker compose up -d --build
 ```
