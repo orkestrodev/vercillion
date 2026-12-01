@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import type { CostCenterSummary } from "@/lib/summary";
+import type { CostCenterSummary } from "../lib/summary";
 
 export function SovereignFinOpsDashboard() {
   const [rows, setRows] = useState<CostCenterSummary[]>([]);
