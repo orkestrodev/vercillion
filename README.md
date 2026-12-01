@@ -9,8 +9,9 @@ Self-hosted, single-host AI governance gateway enforcing pre-egress PII redactio
 - **Ledger (`postgres`)**: PostgreSQL 16 with `pgvector`, `pgcrypto`, `UPDATE`/`DELETE`/`TRUNCATE` triggers, and advisory-locked SHA-256 hash chaining.
 - **Verifier (`ledger-verifier`)**: Scheduled hash-chain verification and external head-hash anchoring.
 
-## Quickstart
-See [docs/OPERATIONS.md](docs/OPERATIONS.md) for credential rotation, deployment, and incident response.
+## Quickstart & Deployment
+- **Step-by-Step Client Deployment:** [docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md)
+- **Operations & Incident Runbook:** [docs/OPERATIONS.md](docs/OPERATIONS.md)
 
 ```bash
 cp .env.example .env
